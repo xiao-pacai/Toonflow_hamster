@@ -64,13 +64,13 @@ import { useNodeModelSelection } from "@toonflow/nodes-scaffold/nodeAi";
 import modelLabel from "@toonflow/node-shared/modelLabel";
 import { getNodeProviderLabel } from "@toonflow/node-shared/groupNodeModels";
 import type { ThinkingLevel } from "@toonflow/contracts/modelReasoning";
-import { missingModelHint, modelChoices, refreshModelChoices, toonflowAccountToken } from "@/stores/settings";
+import { missingModelHint, modelChoices, preferredChatModel, refreshModelChoices, toonflowAccountToken } from "@/stores/settings";
 import { publicWeb } from "@/stores/multiTenant";
 import modelLoginGuide from "./modelLoginGuide.vue";
 
 const selectedModel = defineModel<string>({ default: "" });
 const reasoningEffort = defineModel<string>("reasoningEffort", { default: "" });
-const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean }>(), { active: true, disabled: false });
+const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; chat?: boolean }>(), { active: true, disabled: false });
 const visible = ref(false);
 const openSettingsPanel = inject<(id: string) => void>("openSettingsPanel");
 const reasoningId = useId();
@@ -92,7 +92,7 @@ const reasoningColumns = computed(() => Math.min(4, reasoningOptions.value.lengt
 const reasoningLabel = computed(() => reasoningOptions.value.find(item => item.value === reasoningEffort.value)?.label ?? "默认");
 
 watch(modelChoices, items => {
-  if (!selectedModel.value) selectedModel.value = items[0]?.value ?? "";
+  if (!selectedModel.value) selectedModel.value = (props.chat ? preferredChatModel.value : undefined) ?? items[0]?.value ?? "";
 }, { immediate: true });
 watch([() => selectedModelChoice.value?.reasoningLevels, reasoningEffort], ([levels, effort]) => {
   if (levels && effort && !levels.includes(effort as ThinkingLevel)) reasoningEffort.value = "";

@@ -57,7 +57,7 @@ export type CliAdapter = {
   exitReason(stderr: string): string | undefined;
 };
 
-// 这两个命令支持单次结构化输出，工具请求交还宿主执行，不启动 ACP 会话。
+// 工具请求通过结构化回复交还宿主执行。Antigravity 的图片输入另走 ACP。
 export const headlessAdapters = {
   codex: {
     id: "codex", label: "Codex", command: "codex", headless: true,
@@ -66,11 +66,12 @@ export const headlessAdapters = {
   },
   antigravity: {
     id: "antigravity", label: "Antigravity", command: "agy", headless: true,
-    modelHint: "填 default 使用 Antigravity 默认模型，或从 agy models 获取模型。仅支持文本输入。",
+    modelHint: "填 default 使用 Antigravity 默认模型，或从 agy models 获取模型。图片输入需要支持 ACP 图像功能的版本。",
     loginHint: "在终端运行 agy login",
   },
 } as const;
 export type HeadlessAdapter = typeof headlessAdapters[keyof typeof headlessAdapters];
+export type AcpAdapter = Pick<CliAdapter, "id" | "label" | "command" | "extraPaths" | "checkVersion" | "prepare" | "audit" | "toonflowTool" | "exitReason">;
 export const cliAdapters = { ...headlessAdapters, dsh, claudeCode } satisfies Record<string, CliAdapter | HeadlessAdapter>;
 export type CliAdapterId = keyof typeof cliAdapters;
 export const cliAdapterIds = Object.keys(cliAdapters) as [CliAdapterId, ...CliAdapterId[]];

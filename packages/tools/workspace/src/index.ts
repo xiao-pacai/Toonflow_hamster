@@ -27,11 +27,18 @@ const plugin: ToolPlugin = {
     ];
     if (!readOnly) {
       tools.splice(1, 0,
-        sdk.defineTool(sdk.createWriteToolDefinition(cwd, { operations: {
-          writeFile: files.writeFile,
-          mkdir: path => files.mkdir(path, true),
-        } })),
-        sdk.defineTool(sdk.createEditToolDefinition(cwd, { operations: { readFile: files.readFile, access: files.access, writeFile: files.writeFile } })),
+        // 同一轮可能先写后读同一文件。包含写入的批次按调用顺序执行，纯读取仍可并行。
+        sdk.defineTool({
+          ...sdk.createWriteToolDefinition(cwd, { operations: {
+            writeFile: files.writeFile,
+            mkdir: path => files.mkdir(path, true),
+          } }),
+          executionMode: "sequential",
+        }),
+        sdk.defineTool({
+          ...sdk.createEditToolDefinition(cwd, { operations: { readFile: files.readFile, access: files.access, writeFile: files.writeFile } }),
+          executionMode: "sequential",
+        }),
       );
       tools.push({
         name: "downloadImage",

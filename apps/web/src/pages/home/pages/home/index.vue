@@ -22,7 +22,7 @@
                 <workspacePicker v-if="!publicWeb" ref="promptWorkspacePicker" v-model="workspaceDirectory" :disabled="disabled" />
               </div>
               <div class="sendActions">
-                <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" class="modelSelect" :disabled="disabled" />
+                <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" chat class="modelSelect" :disabled="disabled" />
                 <el-button class="sendButton" type="primary" :circle="hasWorkspace" :icon="hasWorkspace ? IconArrowUp : IconFolder" :loading="loading" :disabled="disabled || (hasWorkspace && !canSend)" :aria-label="hasWorkspace ? '发送' : '选择工作目录'" @click="hasWorkspace ? submit() : promptWorkspacePicker?.chooseDirectory()">
                   <template v-if="!hasWorkspace" #default>选择工作目录</template>
                 </el-button>

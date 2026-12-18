@@ -213,7 +213,7 @@ import type { NodeDocumentContext, NodeDocumentState } from "@toonflow/nodes-sca
 import { useNodeToolsContext } from "@toonflow/nodes-scaffold/nodeTools";
 import { useWorkspaceProject } from "@/stores/workspace";
 import { cloudStorage, publicWeb } from "@/stores/multiTenant";
-import { generalSettings, settingsStorage } from "@/stores/settings";
+import { defaultMediaModels, generalSettings, settingsStorage } from "@/stores/settings";
 import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } from "@/lib/canvasShortcuts";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import anonymousData from "@/lib/anonymousData";
@@ -1712,7 +1712,7 @@ onBeforeUnmount(() => {
 });
 
 provide("nodeConfig", (nodeType: string) => nodeConfigs.value[nodeType] ?? {});
-// 生成节点上次手动选择的模型及参数按媒体类型写入用户设置，新建节点优先使用；旧值只有模型键。
+// 指定默认模型时，仅复用同一模型的上次参数，避免将另一模型的设置带入新节点。
 function readModelMemory(): Record<string, unknown> {
   try {
     const value = JSON.parse(settingsStorage.getItem("toonflow.nodeModels") ?? "{}");
@@ -1720,7 +1720,12 @@ function readModelMemory(): Record<string, unknown> {
   } catch { return {}; }
 }
 provide("nodeModelMemory", {
-  get: (type: string) => readModelMemory()[type],
+  get: (type: string) => {
+    const saved = readModelMemory()[type];
+    const model = defaultMediaModels.value[type];
+    if (!model || (saved && typeof saved === "object" && "model" in saved && saved.model === model)) return saved;
+    return { model };
+  },
   set: (type: string, value: Record<string, unknown>) => {
     const memory = readModelMemory();
     if (JSON.stringify(memory[type]) !== JSON.stringify(value)) settingsStorage.setItem("toonflow.nodeModels", JSON.stringify({ ...memory, [type]: value }));

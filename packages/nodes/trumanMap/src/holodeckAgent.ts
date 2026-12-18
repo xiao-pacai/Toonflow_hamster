@@ -1336,9 +1336,9 @@ export function createHolodeckDraft(options: DraftOptions) {
     return { baseRevision, revision: revision(), staged: true, applied: false, changed: JSON.stringify(draft) !== original, summary: args.summary, next: "worldObserve, then worldCheck" };
   });
 
-  const worldObserve = tool("worldObserve", "加载当前已暂存提案并取得真实3D视口截图和观察信息。等待全部模型载入；失败、取消或草稿变化不能记为已观察。不把生成成功冒充画面已经采用。", holodeckSchemas.worldObserve, async (_args, signal) => {
-    if (proposedRevision !== revision()) throw new Error("请先worldPropose当前完整草稿，再观察该提案");
+  const worldObserve = tool("worldObserve", "取得当前草稿的真实3D视口截图。未暂存时只预览，不计入提案核验；正式核验先worldPropose，再worldObserve、worldCheck。截图不会应用草稿。", holodeckSchemas.worldObserve, async (_args, signal) => {
     const current = revision();
+    const previewOnly = proposedRevision !== current;
     const models = new Map<string, string>();
     for (const { id, visible, asset } of draft.objects) {
       if (visible && !originalAssetIds.has(asset.id) && (asset.model || asset.kiln)) models.set(asset.id, id);
@@ -1346,7 +1346,9 @@ export function createHolodeckDraft(options: DraftOptions) {
     const observation = await options.observe(clone(draft), signal, { models: [...models.values()].slice(-2) });
     signal?.throwIfAborted();
     requireCurrent(current);
-    if (!observation.content.some(block => block.type === "image" && /^image\/(png|jpeg|webp)$/.test(block.mimeType) && block.data.length > 0)) throw new Error("没有取得当前提案的真实视口图片，不能标记为已观察");
+    if (!observation.content.some(block => block.type === "image" && /^image\/(png|jpeg|webp)$/.test(block.mimeType) && block.data.length > 0)) throw new Error("没有取得当前草稿的真实视口图片，不能标记为已观察");
+    // 未暂存时只返回截图，不写入提案的观察证据。
+    if (previewOnly) return { content: observation.content, details: { baseRevision, revision: current, previewOnly, accepted: false, viewport: observation.details } };
     const detail = observation.details && typeof observation.details === "object" ? observation.details : undefined;
     const viewport = detail && "viewport" in detail && detail.viewport && typeof detail.viewport === "object" ? detail.viewport : undefined;
     const directStatus = lifeStatusSchema.safeParse(detail && "lifeStatus" in detail ? detail.lifeStatus : undefined);

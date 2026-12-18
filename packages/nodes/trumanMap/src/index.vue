@@ -660,7 +660,9 @@ nodeTools.register({
 });
 // batch只给自带Agent用（外部宿主自己就能在一条回复里并行调用多个工具）。
 for (const [name, schema] of Object.entries(holodeckSchemas)) if (name !== "batch") nodeTools.register({
-  name, description: `Holodeck ${name}：对当前节点私有草稿执行世界协议。先worldBegin读取操作规则，worldObserve/worldSubmit返回真实图片的工作区路径，须用工作区读取工具实际查看。操作不会自动应用到接受态。`,
+  name, description: name === "worldObserve"
+    ? "查看当前白模的真实视角，返回工作区截图路径。未暂存时只预览，无需重新 worldBegin。正式核验先 worldPropose，再 worldObserve、读图、worldCheck。"
+    : `Holodeck ${name}：对当前节点私有草稿执行世界协议。先worldBegin读取操作规则，worldObserve/worldSubmit返回真实图片的工作区路径，须用工作区读取工具实际查看。操作不会自动应用到接受态。`,
   parameters: schema,
   execute(args, { signal }) {
     return runPublic(async signal => {
@@ -678,8 +680,11 @@ for (const [name, schema] of Object.entries(holodeckSchemas)) if (name !== "batc
         return { ...submitted.details, frames: submitted.details.viewport?.frames ?? [], next: "使用工作区read工具实际读取frames图片后再worldApply。图片证明真实加载，不自动代表视觉质量批准。" };
       }
       if (name !== "worldObserve") return result;
-      const observation = result as { details: { viewport: { frames: { path: string; mimeType: string }[] } } };
-      return { observation: observation.details, frames: observation.details.viewport.frames, next: "使用工作区read工具实际读取frames图片后，再worldCheck。图片证明真实加载，不自动代表视觉质量批准。" };
+      const observation = result as { details: { previewOnly?: boolean; viewport: { frames: { path: string; mimeType: string }[] } } };
+      const next = observation.details.previewOnly
+        ? "用工作区 read 查看 frames 图片。本次只预览，未暂存或应用草稿。需要正式核验时先 worldPropose，再 worldObserve、读图、worldCheck。"
+        : "使用工作区read工具实际读取frames图片后，再worldCheck。图片证明真实加载，不自动代表视觉质量批准。";
+      return { observation: observation.details, frames: observation.details.viewport.frames, next };
     }, signal);
   },
 });

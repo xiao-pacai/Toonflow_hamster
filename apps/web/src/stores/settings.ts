@@ -156,6 +156,21 @@ export const disabledProviders = computed(() => {
   return { text: providerIds(raw.text), media: providerIds(raw.media) };
 });
 
+export const defaultMediaModels = computed(() => {
+  const raw = settings.value.defaultMediaModels;
+  const defaults: Record<string, string> = {};
+  if (isSettingsRecord(raw)) {
+    for (const type of ["image", "video", "audio"]) {
+      if (typeof raw[type] === "string") defaults[type] = raw[type];
+    }
+  }
+  return defaults;
+});
+
+export function setDefaultMediaModel(type: string, model: string) {
+  settings.value.defaultMediaModels = { ...defaultMediaModels.value, [type]: model };
+}
+
 export function setProviderEnabled(scope: "text" | "media", id: string, enabled: boolean) {
   return saveSettings(current => {
     const raw = isSettingsRecord(current.disabledProviders) ? current.disabledProviders : {};
@@ -227,6 +242,7 @@ export async function refreshToonflowProvider() {
 type ResolvedAiModel = { providerId: string; providerLabel: string; modelId: string; routeId?: string; label: string; tags?: { text: string; style: string }[]; icon?: string; contextWindow: number; reasoningLevels: ThinkingLevel[] };
 const availableModels = ref<ResolvedAiModel[]>([]);
 export const modelChoices = computed(() => availableModels.value.map(model => ({ ...model, value: getNodeModelKey(model) })));
+export const preferredChatModel = computed(() => modelChoices.value.find(model => model.providerId === "antigravity" && model.modelId === "default")?.value);
 export const missingModelHint = computed(() => publicWeb.value && !modelChoices.value.length
   ? translate("暂无可用模型，请联系管理员开通") : translate("请先选择模型"));
 

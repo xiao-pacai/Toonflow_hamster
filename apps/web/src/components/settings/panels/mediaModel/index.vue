@@ -1,6 +1,21 @@
 <template>
   <div class="providerList">
     <div class="itemList">
+      <el-card class="providerItem mediaDefaults" shadow="never">
+        <h3>默认生成模型</h3>
+        <el-text size="small" type="info">应用于新建和未选模型的节点。已选模型的节点保持不变。</el-text>
+        <el-form labelPosition="top" class="modelFields">
+          <el-form-item v-for="field in modelFields" :key="field.type" :label="field.label">
+            <el-select :modelValue="defaultMediaModels[field.type] || ''" filterable :aria-label="field.label" placeholder="沿用上次选择"
+              @change="setDefaultMediaModel(field.type, $event)">
+              <el-option label="沿用上次选择" value="" />
+              <el-option v-if="field.unavailable" label="原模型不可用，请重新选择" :value="defaultMediaModels[field.type]" disabled />
+              <el-option v-for="model in field.models" :key="model.value" :label="model.label" :value="model.value" />
+            </el-select>
+            <el-text v-if="field.framePair" class="modeHint" size="small" type="info">连接两张图片时，第一张作为首帧，第二张作为尾帧。</el-text>
+          </el-form-item>
+        </el-form>
+      </el-card>
       <toonflowProviderCard scope="media" :provider="providers.find(item => item.id === 'toonflow')">
         <template #actions><providerCostSettings providerId="toonflow" providerLabel="Toonflow" /></template>
       </toonflowProviderCard>
@@ -55,8 +70,8 @@ import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref, shallo
 import { ElMessage } from "element-plus";
 import { IconPlus, IconPencil, IconTrash, IconDownload, IconCode, IconArrowUp } from "@tabler/icons-vue";
 import type { MediaProvider } from "@toonflow/provider-web/types";
-import { saveSettings } from "@/stores/settings";
-import { invalidateNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
+import { defaultMediaModels, saveSettings, setDefaultMediaModel } from "@/stores/settings";
+import { getNodeModelKey, invalidateNodeModels, readNodeModels, subscribeNodeModels, type NodeMediaModel } from "@toonflow/nodes-scaffold/nodeAi";
 import { getBuiltinSource, useBuiltinUpgrades } from "@/lib/builtinProviders";
 import { withTerminalConfirm } from "@/lib/pluginInstallConfirmation";
 import toonflowProviderCard from "../../toonflowProviderCard.vue";
@@ -68,6 +83,19 @@ const upgradeVersion = useBuiltinUpgrades("media");
 const mediaProviderDialog = shallowRef<Component>();
 const editProviderDialog = shallowRef<Component>();
 const providers = ref<MediaProvider[]>([]);
+const mediaModels = shallowRef<NodeMediaModel[]>([]);
+const modelFields = computed(() => [
+  { type: "image", label: "生图模型" },
+  { type: "video", label: "视频模型" },
+  { type: "audio", label: "配音模型" },
+].map(field => {
+  const models = mediaModels.value.filter(item => item.type === field.type).map(item => ({
+    value: getNodeModelKey(item), label: item.providerLabel + " · " + item.label, mode: item.mode,
+  }));
+  const key = defaultMediaModels.value[field.type];
+  const selected = models.find(item => item.value === key);
+  return { ...field, models, unavailable: !!key && !selected, framePair: selected?.mode?.includes("startEndRequired") };
+}));
 const visibleProviders = computed(() => providers.value.filter(item => item.id !== "toonflow"));
 const providerDialogVisible = ref(false);
 const editorVisible = ref(false);
@@ -78,16 +106,34 @@ const fetchingFile = ref("");
 const upgradingFile = ref("");
 const busy = computed(() => !!fetchingFile.value || !!deletingFile.value || !!upgradingFile.value);
 let loadRequest = 0;
+let modelRequest = 0;
+
+async function loadMediaModels() {
+  const request = ++modelRequest;
+  try {
+    const models = await readNodeModels<NodeMediaModel>("media");
+    if (request === modelRequest) mediaModels.value = models;
+  } catch (error) {
+    if (request === modelRequest) ElMessage.error(error instanceof Error ? error.message : "读取媒体模型失败");
+  }
+}
+
+const unsubscribeModels = subscribeNodeModels(type => {
+  if (type === "media") void loadMediaModels();
+});
 
 function refreshInstalled(event: WindowEventMap["toonflow:plugin-installed"]) {
   if (event.detail.type === "provider") void loadProviders();
 }
 onMounted(() => {
   void loadProviders();
+  void loadMediaModels();
   window.addEventListener("toonflow:plugin-installed", refreshInstalled);
 });
 onBeforeUnmount(() => {
   loadRequest++;
+  modelRequest++;
+  unsubscribeModels();
   window.removeEventListener("toonflow:plugin-installed", refreshInstalled);
 });
 
@@ -188,3 +234,18 @@ function saveProviderItem(provider: MediaProvider) {
 </script>
 
 <style lang="scss" scoped src="@toonflow/provider-web/providerList.scss"></style>
+<style lang="scss" scoped>
+.mediaDefaults {
+  h3 { margin: 0 0 4px; font-size: 15px; }
+
+  .modelFields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+    gap: 12px;
+    margin-top: 14px;
+
+    .el-form-item { min-width: 0; margin-bottom: 0; }
+    .modeHint { margin-top: 6px; line-height: 1.5; }
+  }
+}
+</style>

@@ -62,7 +62,7 @@ import { translate } from "@toonflow/i18n/vue";
 import { ElButton, ElMessage, ElMessageBox, ElNotification } from "element-plus";
 import { IconCalendarClock } from "@tabler/icons-vue";
 import { useWorkspaceProject, useWorkspaceStore } from "@/stores/workspace";
-import { settings } from "@/stores/settings";
+import { preferredChatModel, settings } from "@/stores/settings";
 import { publicWeb } from "@/stores/multiTenant";
 import { mobileConnection } from "@/lib/mobile";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -420,7 +420,8 @@ async function newConversation(source?: { file?: string; message: AgentMessage }
   const directory = project.value?.directory;
   if (!directory) return ElMessage.warning("请先打开项目");
   if (source && (!source.file || !(source.message.entryId || source.message.replyTo))) return ElMessage.warning("消息尚未保存，请稍后创建分支");
-  const initialModel = conversationRefs.get(conversationKey.value)?.getSelectedModel();
+  const currentModel = conversationRefs.get(conversationKey.value)?.getSelectedModel();
+  const initialModel = source ? currentModel : preferredChatModel.value ?? currentModel;
   const currentRequest = ++requestId;
   const errorMessage = source ? "创建对话分支失败" : "新建对话失败";
   branchingId.value = source?.message.id;

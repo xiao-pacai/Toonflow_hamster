@@ -423,6 +423,8 @@ export async function runHolodeckAgent(input: {
         if (typeof event.callId !== "string" || typeof event.name !== "string") throw new Error("收到无效的世界工具调用");
         const id = typeof event.toolCallId === "string" ? event.toolCallId : event.callId;
         const label = toolLabel(event.name, event.args);
+        const deliverReferences = legacyReferenceImages && !referenceImagesDelivered && event.name === "worldRead";
+        let submittedResult: AgentToolResult;
         try {
           const tool = tools.get(event.name);
           if (!tool || typeof event.callId !== "string" || !event.args || typeof event.args !== "object" || Array.isArray(event.args)) throw new Error("收到未注册或参数无效的世界工具调用");
@@ -433,14 +435,11 @@ export async function runHolodeckAgent(input: {
           const result = toToolResult(await tool.execute(event.args, signal));
           signal.throwIfAborted();
           publishResult(id, event.name, result);
-          const deliverReferences = legacyReferenceImages && !referenceImagesDelivered && event.name === "worldRead";
           const steering = takeSteering();
-          const submittedResult = deliverReferences || steering ? {
+          submittedResult = deliverReferences || steering ? {
             content: [...result.content, ...(deliverReferences ? [{ type: "text" as const, text: `以下为用户参考图片，按原始提示中的图片编号依次排列；历史与当前归属以原始提示为准，不是本次生成结果或场景观察截图。\n${input.images!.map((image, index) => `图片 ${index + 1}：${JSON.stringify(image.name.slice(0, 200))}`).join("\n")}` }, ...images] : []), ...(steering ? [{ type: "text" as const, text: steering }] : [])],
             details: result.details,
           } : result;
-          await post("toolResult", { sessionId, callId: event.callId, result: submittedResult }, signal);
-          if (deliverReferences) referenceImagesDelivered = true;
         } catch (error) {
           signal.throwIfAborted();
           const message = error instanceof Error ? error.message.slice(0, 20000) : "世界工具执行失败";
@@ -448,7 +447,15 @@ export async function runHolodeckAgent(input: {
           input.onProgress?.({ type: "tool", id, name: event.name, label, status: "error", detail: message.slice(0, 2000), args: event.args });
           const steering = takeSteering();
           await post("toolResult", { sessionId, callId: event.callId, error: steering ? `${message}\n\n${steering}` : message }, signal);
+          return;
         }
+        // 工具已执行，提交失败时不能再把同一次调用当作执行失败回传。
+        try { await post("toolResult", { sessionId, callId: event.callId, result: submittedResult }, signal); }
+        catch (error) {
+          signal.throwIfAborted();
+          throw new Error(`${label}已执行，但服务未确认收到结果，已停止以免重复操作。\n${error instanceof Error ? error.message : ""}`, { cause: error });
+        }
+        if (deliverReferences) referenceImagesDelivered = true;
       }
       // 宿主提问器（askUser）：和画布 Agent 一样在对话里出提问卡，等用户回答或跳过；等待期间不算超时。
       if (event.type === "question") {
@@ -473,7 +480,8 @@ export async function runHolodeckAgent(input: {
         input.onProgress?.({ type: "complete" });
       }
     };
-    const readRun = async (current: Response) => {
+    let reconnected = false;
+    const readRun = async (current: Response): Promise<void> => {
       if (!current.ok) {
         const error = await current.json().catch(() => null);
         throw requestError("run", current.status, error);
@@ -488,7 +496,15 @@ export async function runHolodeckAgent(input: {
       // ACT: 旧宿主complete会回传已提交的工具原图；仅为已限制到16张/64MiB的这一份原图增加有限预算。
       const maxLineCharacters = 32 * 1024 * 1024 + (legacyReferenceImages ? images.reduce((total, image) => total + image.data.length + 2048, 0) : 0);
       for (;;) {
-        const chunk = await reader.read();
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try { chunk = await reader.read(); }
+        catch (error) {
+          signal.throwIfAborted();
+          if (!(error instanceof TypeError)) throw error;
+          // 断开的最后一行可能只收到了部分 JSON，不能执行其中的工具。
+          pending = "";
+          break;
+        }
         pending += decoder.decode(chunk.value, { stream: !chunk.done });
         if (pending.length > maxLineCharacters) throw new Error(legacyReferenceImages ? "Agent 单条回复超过本轮图片预算，请减少参考图片或分批搭建场景" : "Agent 单条回复超过32 MB，请分批搭建场景");
         let end: number;
@@ -502,9 +518,25 @@ export async function runHolodeckAgent(input: {
       if (pending.trim()) await receive(pending);
       reader.releaseLock();
       reader = undefined;
+      if (completed || truncated || stopping) return;
+      signal.throwIfAborted();
+      if (waitingQuestions.size || [...toolStatuses.values()].includes("running")) throw new Error("创作连接中断，仍有工具或提问未确认，已停止以免重复操作。");
+      if (!progress || reconnected) throw new Error("创作连接中断，未收到完成结果。请确认 Toonflow 本地服务仍在运行。");
+      // 只在原会话接续一次。等宿主确认上一轮已经结束，保留工具回执、Kiln 缓存和当前草稿。
+      reconnected = true;
+      updateStatus("创作连接中断，正在保留当前草稿并重新连接", true);
+      try {
+        await post("control", { sessionId, runId, action: "stop" }, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+        signal.throwIfAborted();
+        current = await startRun(`刚才连接中断，当前草稿和已完成的工具结果仍保留。先用${lifeOnly ? "stageRead" : "worldRead"}核对现状，复用已导出的模型，不重复已完成的操作，只继续本轮要求中尚未完成的部分。`, thinkingLevel, false);
+      } catch (error) {
+        signal.throwIfAborted();
+        throw new Error(`无法重新连接原创作会话，请确认 Toonflow 本地服务仍在运行。\n${error instanceof Error ? error.message : ""}`, { cause: error });
+      }
+      await readRun(current);
     };
-    await readRun(response);
     let thinkingLevel = input.thinkingLevel;
+    await readRun(response);
     // 接续：只要上一段还有工具做成就一直接着跑（总数封顶），连续几段毫无进展才放弃。
     // 对话本身太长（撞上限时模型只写出几个字）或同一对话里接连两次没进展：草稿在插件这边，换一个新对话、
     // 带上“用户要求+已做的步骤”接着做，上下文从零开始，不再被前面几十次工具结果占满。

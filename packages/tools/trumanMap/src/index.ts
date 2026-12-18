@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ToolContext, ToolDefinition, ToolPlugin } from "@toonflow/tools-scaffold/runtime";
 import { evaluateKiln, getKilnRuntime, prepareKiln, type KilnHost, type KilnRenderResult } from "./kilnRuntime";
-import { validateSourcePolicy } from "./sourcePolicy";
+import { normalizeKilnSource, validateSourcePolicy } from "./sourcePolicy";
 
 const operationNames = ["kiln_discover", "kiln_validate", "kiln_source", "kiln_edit", "kiln_render", "kiln_inspect", "kiln_screenshot_animation", "kiln_view_interior"] as const;
 const sourcePrefix = "assets/trumanMap/kiln/source";
@@ -141,13 +141,19 @@ const plugin: ToolPlugin = {
     }, {
       name: "kilnTool",
       label: "Holodeck / Kiln 官方建模工具",
-      description: "调用官方 Kiln 1.6.0 的真实工具定义与实现。name=schemas,args={} 返回各官方工具完整输入结构；kiln_discover 查询真实 API/示例/限制。先发送 code 到 kiln_validate 或 kiln_render，保留返回 programRef，用 kiln_source 阅读真实源码、kiln_edit 精确改动、kiln_render/inspect 获取真实多视图图片与诊断。图片会直接返回给模型；CPU 图只用于几何审查。programRef 的源码在工作区不可变保存，跨对话仍可用。纯 Kiln kit 与安全 THREE 能力可用，禁止主机 I/O、动态代码及反射。",
+      description: "调用官方 Kiln 1.6.0 的真实工具定义与实现。name=schemas,args={} 返回各官方工具完整输入结构；kiln_discover 查询真实 API/示例/限制。code 必须定义顶层 function build() { const root = createRoot('模型'); /* 在这里建模 */ return root; }，不要在函数外写 return。先发送 code 到 kiln_validate 或 kiln_render，保留返回 programRef，用 kiln_source 阅读真实源码、kiln_edit 精确改动、kiln_render/inspect 获取真实多视图图片与诊断。图片会直接返回给模型；CPU 图只用于几何审查。programRef 的源码在工作区不可变保存，跨对话仍可用。循环可用 for (const s of [-1, 1])、for (const [x,z] of [[0,1],[2,3]])、for (let i = 0; i < 4; i++)。数组须无空位或展开，可内联或声明为只用于遍历的 const。最多三层，每层最多 512 次，嵌套次数乘积不超过 262144。不能用变量作数组下标。纯 Kiln kit 与安全 THREE 能力可用，禁止主机 I/O、动态代码及反射。",
       parameters: z.toJSONSchema(toolInput),
       executionMode: "sequential",
       async execute(_id, raw, signal) {
         signal?.throwIfAborted();
         if (Buffer.byteLength(JSON.stringify(raw), "utf8") > 256 * 1024) throw new Error("Kiln 工具参数超过 256 KiB，请按 programRef 操作");
         const input = toolInput.parse(raw);
+        // 在 Kiln 保存源码、计算 programRef 和渲染前统一处理，确保三者对应同一份代码。
+        if (typeof input.args.code === "string") input.args.code = normalizeKilnSource(input.args.code);
+        // Kiln 1.6 的 lean 视图会省略 inputGlbSha256，导出前必须拿到原始模型哈希核对。
+        if (input.args.detail === "lean" && ["kiln_render", "kiln_edit", "kiln_inspect", "kiln_screenshot_animation", "kiln_view_interior"].includes(input.name)) {
+          input.args.detail = "compact";
+        }
         const activeHost = await getHost();
         signal?.throwIfAborted();
         if (input.name === "schemas") return textResult({ tools: activeHost.defs.filter(def => operationNames.includes(def.name as typeof operationNames[number])).map(def => ({ name: def.name, description: def.description, parameters: z.toJSONSchema(def.inputSchema as z.ZodType) })) });

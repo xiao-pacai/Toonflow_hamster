@@ -1,7 +1,12 @@
 import { parse, type Node } from "acorn";
 
 type AstNode = Node & Record<string, unknown>;
-type LexicalScope = { parent?: LexicalScope; functionScope: boolean; declarations: Set<string> };
+type LexicalScope = {
+  parent?: LexicalScope;
+  functionScope: boolean;
+  declarations: Set<string>;
+  arrays?: Map<string, { value: AstNode; iterated?: boolean; otherUse?: boolean }>;
+};
 const bannedNames = new Set(["globalThis", "global", "window", "self", "process", "Bun", "require", "module", "exports", "eval", "Function", "AsyncFunction", "GeneratorFunction", "WebAssembly", "Reflect", "Proxy", "Object", "JSON", "Promise", "fetch", "XMLHttpRequest", "Worker", "SharedWorker", "SharedArrayBuffer", "Atomics", "console", "arguments", "constructor", "prototype", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "caller", "callee", "call", "apply", "bind"]);
 const threeNames = new Set(["Group", "Object3D", "Mesh", "Bone", "BufferGeometry", "BoxGeometry", "SphereGeometry", "CylinderGeometry", "ConeGeometry", "TorusGeometry", "TorusKnotGeometry", "CapsuleGeometry", "PlaneGeometry", "CircleGeometry", "RingGeometry", "LatheGeometry", "TubeGeometry", "ExtrudeGeometry", "ShapeGeometry", "IcosahedronGeometry", "OctahedronGeometry", "DodecahedronGeometry", "TetrahedronGeometry", "BufferAttribute", "Float32BufferAttribute", "Uint16BufferAttribute", "Uint32BufferAttribute", "MeshStandardMaterial", "MeshBasicMaterial", "MeshLambertMaterial", "MeshPhysicalMaterial", "Color", "Vector2", "Vector3", "Vector4", "Euler", "Quaternion", "Matrix3", "Matrix4", "Box3", "Sphere", "Shape", "Path", "CurvePath", "CatmullRomCurve3", "CubicBezierCurve3", "QuadraticBezierCurve3", "LineCurve3", "AnimationClip", "VectorKeyframeTrack", "QuaternionKeyframeTrack", "NumberKeyframeTrack", "DoubleSide", "FrontSide", "BackSide", "MathUtils"]);
 const geometrySegments: Record<string, readonly number[]> = {
@@ -36,7 +41,7 @@ const helperOptions: Record<string, { index: number; fields: readonly string[] }
 const boundedHelpers = new Set([...Object.keys(helperSegments), ...Object.keys(helperOptions)]);
 const typedArrays = new Set(["Float32Array", "Float64Array", "Uint8Array", "Uint16Array", "Uint32Array", "Int8Array", "Int16Array", "Int32Array"]);
 const pureGlobals = new Set(["undefined", "Infinity", "NaN", "Number", "String", "Boolean", ...typedArrays]);
-const allowedNodes = new Set(["Program", "VariableDeclaration", "VariableDeclarator", "FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "BlockStatement", "ReturnStatement", "ExpressionStatement", "IfStatement", "ForStatement", "BreakStatement", "ContinueStatement", "EmptyStatement", "Literal", "Identifier", "ArrayExpression", "ObjectExpression", "Property", "RestElement", "SpreadElement", "ArrayPattern", "ObjectPattern", "AssignmentPattern", "CallExpression", "NewExpression", "MemberExpression", "ChainExpression", "UnaryExpression", "BinaryExpression", "LogicalExpression", "ConditionalExpression", "AssignmentExpression", "UpdateExpression", "SequenceExpression", "TemplateLiteral", "TemplateElement", "AwaitExpression"]);
+const allowedNodes = new Set(["Program", "VariableDeclaration", "VariableDeclarator", "FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "BlockStatement", "ReturnStatement", "ExpressionStatement", "IfStatement", "ForStatement", "ForOfStatement", "BreakStatement", "ContinueStatement", "EmptyStatement", "Literal", "Identifier", "ArrayExpression", "ObjectExpression", "Property", "RestElement", "SpreadElement", "ArrayPattern", "ObjectPattern", "AssignmentPattern", "CallExpression", "NewExpression", "MemberExpression", "ChainExpression", "UnaryExpression", "BinaryExpression", "LogicalExpression", "ConditionalExpression", "AssignmentExpression", "UpdateExpression", "SequenceExpression", "TemplateLiteral", "TemplateElement", "AwaitExpression"]);
 
 function isNode(value: unknown): value is AstNode {
   return !!value && typeof value === "object" && typeof (value as AstNode).type === "string";
@@ -68,6 +73,29 @@ function requireBoundedArray(node: AstNode | undefined, name: string) {
   if (!isLiteralArray(node) && !boundedArray) throw new Error(`${name} 仅支持无展开的直接字面数组或受限 new 类型数组，不能传数字长度或未验证变量`);
 }
 
+// 只补齐直接创建单个根对象的函数体。最终源码仍由 validateSourcePolicy 按完整脚本严格校验。
+export function normalizeKilnSource(code: string) {
+  if (!code.includes("createRoot") || Buffer.byteLength(code, "utf8") > 64 * 1024) return code;
+  const { body } = parse(code, { ecmaVersion: 2022, sourceType: "script", allowReturnOutsideFunction: true });
+  const result = body.find(statement => statement.type === "ReturnStatement");
+  const declarations = body.flatMap(statement => statement.type === "VariableDeclaration" ? statement.declarations : []);
+  const hasBuild = body.some(statement => statement.type === "FunctionDeclaration" && statement.id?.name === "build")
+    || declarations.some(item => item.id.type === "Identifier" && item.id.name === "build");
+  if (hasBuild) {
+    if (result) throw new Error("return 写在了 build() 外面，请检查闭合大括号，把 return root; 放在 build() 的最后一个 } 之前。");
+    return code;
+  }
+  const roots = declarations.filter(item => item.init?.type === "CallExpression" && item.init.callee.type === "Identifier" && item.init.callee.name === "createRoot");
+  const root = roots[0]?.id;
+  if (roots.length !== 1 || root?.type !== "Identifier" || result && (result !== body.at(-1) || result.argument?.type !== "Identifier" || result.argument.name !== root.name)) {
+    if (result) throw new Error("无法确定模型的根对象，请提交完整的 function build() { const root = createRoot('模型'); return root; }，并在返回前完成建模。");
+    return code;
+  }
+  const first = body[0];
+  const start = first?.type === "VariableDeclaration" && first.declarations.length === 1 && first.declarations[0]?.id.type === "Identifier" && first.declarations[0].id.name === "meta" ? first.end : 0;
+  return `${code.slice(0, start)}\nfunction build() {\n${code.slice(start)}\n${result ? "" : `return ${root.name};\n`}}`;
+}
+
 export function validateSourcePolicy(code: string, helperNames: ReadonlySet<string>) {
   if (!code.trim() || Buffer.byteLength(code, "utf8") > 64 * 1024) throw new Error("Kiln 源码须为非空且不超过 64 KiB 的 JavaScript");
   if (Buffer.from(code, "utf8").toString("utf8") !== code) throw new Error("Kiln 源码必须是可完整保存的 Unicode 文本");
@@ -97,12 +125,18 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
       collect(value.body, body, depth + 1);
       return;
     }
-    if (value.type === "BlockStatement" || value.type === "ForStatement") scope = { parent: scope, functionScope: false, declarations: new Set() };
+    if (value.type === "BlockStatement" || value.type === "ForStatement" || value.type === "ForOfStatement") scope = { parent: scope, functionScope: false, declarations: new Set() };
     scopes.set(value, scope);
     if (value.type === "VariableDeclaration") {
       let target = scope;
       if (value.kind === "var") while (!target.functionScope && target.parent) target = target.parent;
-      (value.declarations as AstNode[]).forEach(declaration => declarePattern(declaration.id as AstNode, target));
+      for (const declaration of value.declarations as AstNode[]) {
+        const id = declaration.id as AstNode;
+        declarePattern(id, target);
+        if (value.kind === "const" && id.type === "Identifier" && isNode(declaration.init) && isLiteralArray(declaration.init)) {
+          (target.arrays ??= new Map()).set(String(id.name), { value: declaration.init });
+        }
+      }
     }
     for (const [key, child] of Object.entries(value)) if (!["start", "end", "type"].includes(key)) collect(child, scope, depth + 1);
   };
@@ -125,13 +159,26 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
     return undefined;
   }
   collect(tree, rootScope);
-  const loops: { name: string; scope: LexicalScope }[] = [];
+  const loops: { name?: string; scope: LexicalScope; iterations: number }[] = [];
+  function loopIterations(size: number) {
+    if (loops.length >= 3) throw new Error("建模循环最多嵌套三层，请将坐标合并为一组后遍历");
+    const iterations = (loops.at(-1)?.iterations ?? 1) * size;
+    if (iterations > 512 * 512) throw new Error("嵌套循环次数乘积超过 262144，请减少每层的数量或分批建模");
+    return iterations;
+  }
   const visit = (node: AstNode, parent?: AstNode, key?: string): void => {
     const scope = scopes.get(node)!;
     if (node.type === "Identifier") {
       const name = String(node.name);
       const property = parent?.type === "MemberExpression" && key === "property" && !parent.computed;
       const objectKey = parent?.type === "Property" && key === "key" && !parent.computed;
+      // const 不能防止 push 或通过别名修改数组。只允许专供 for...of 遍历的数组，按实际绑定检查全部引用。
+      const array = !property && !objectKey && resolveBinding(scope, name)?.arrays?.get(name);
+      if (array && !(parent?.type === "VariableDeclarator" && key === "id")) {
+        if (parent?.type === "ForOfStatement" && key === "right") array.iterated = true;
+        else array.otherUse = true;
+        if (array.iterated && array.otherUse) throw new Error(`数组 ${name} 还在其他位置使用，无法保证遍历次数。请把数组直接写在 of 后面`);
+      }
       if (!property && !objectKey && !globals.has(name) && !resolveBinding(scope, name)) throw new Error(`当前词法作用域没有声明 ${name}，请使用 kiln_discover 查询真实 API`);
       if (["THREE", "Math"].includes(name) && !(parent?.type === "MemberExpression" && key === "object")) throw new Error(`${name} 只能通过明确的点属性使用`);
       if (!property && !objectKey && typedArrays.has(name) && !(parent?.type === "NewExpression" && key === "callee")) throw new Error("类型数组仅支持直接 new 的固定长度或字面数组，不能使用静态工厂或构造器别名");
@@ -152,7 +199,7 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
       const target = (node.left ?? node.argument) as AstNode;
       const name = rootName(target);
       const binding = name && resolveBinding(scope, name);
-      if (!binding || loops.some(loop => loop.name === name && loop.scope === binding)) throw new Error("只能修改当前可见本地变量，循环计数器不能在循环体中重写");
+      if (!binding || loops.some(loop => loop.scope === binding && (!loop.name || loop.name === name))) throw new Error("只能修改当前可见本地变量，循环变量不能在循环体中重写");
     }
     if (node.type === "CallExpression" && (node.callee as AstNode).type === "Identifier") {
       const name = String((node.callee as AstNode).name);
@@ -200,6 +247,27 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
         }
       }
     }
+    if (node.type === "ForOfStatement") {
+      const left = node.left as AstNode;
+      const right = node.right as AstNode;
+      const declarations = left.type === "VariableDeclaration" ? left.declarations as AstNode[] : [];
+      const variable = declarations[0]?.id as AstNode | undefined;
+      const tuple = variable?.type === "ArrayPattern" && (variable.elements as (AstNode | null)[]).every(item => item?.type === "Identifier");
+      if (node.await || (left.kind !== "const" && left.kind !== "let") || declarations.length !== 1 || (variable?.type !== "Identifier" && !tuple)) {
+        throw new Error("for...of 请用 const 或 let 声明单个变量或坐标，如 for (const [x, z] of [[0, 1], [2, 3]])");
+      }
+      const array = right.type === "Identifier" ? resolveBinding(scope, String(right.name))?.arrays?.get(String(right.name))?.value : right;
+      if (!array || !isLiteralArray(array)) throw new Error("of 后只允许无展开的内联数组，或仅用于遍历的 const 字面数组，不能用动态表达式生成");
+      const elements = array.elements as (AstNode | null)[];
+      if (elements.length > 512 || elements.includes(null)) throw new Error("for...of 每层最多 512 项，数组不能有空位");
+      if (tuple && elements.some(item => !item || !isLiteralArray(item))) throw new Error("坐标解构要求每一项都是无展开的数组，如 [[0, 1], [2, 3]]");
+      visit(left, node, "left");
+      visit(right, node, "right");
+      loops.push({ scope, iterations: loopIterations(elements.length) });
+      visit(node.body as AstNode, node, "body");
+      loops.pop();
+      return;
+    }
     if (node.type === "ForStatement") {
       const init = node.init as AstNode;
       const declaration = init?.type === "VariableDeclaration" ? (init.declarations as AstNode[])[0] : undefined;
@@ -207,9 +275,9 @@ export function validateSourcePolicy(code: string, helperNames: ReadonlySet<stri
       const initial = declaration?.init as AstNode | undefined;
       const test = node.test as AstNode;
       const update = node.update as AstNode;
-      if (!variable || variable.type !== "Identifier" || initial?.type !== "Literal" || initial.value !== 0 || test?.type !== "BinaryExpression" || test.operator !== "<" || (test.left as AstNode).name !== variable.name || (test.right as AstNode).type !== "Literal" || !Number.isInteger((test.right as AstNode).value) || Number((test.right as AstNode).value) < 0 || Number((test.right as AstNode).value) > 512 || update?.type !== "UpdateExpression" || update.operator !== "++" || (update.argument as AstNode).name !== variable.name || loops.length >= 2) throw new Error("循环仅支持最多两层 for (let i = 0; i < 固定整数≤512; i++)");
+      if (!variable || variable.type !== "Identifier" || initial?.type !== "Literal" || initial.value !== 0 || test?.type !== "BinaryExpression" || test.operator !== "<" || (test.left as AstNode).name !== variable.name || (test.right as AstNode).type !== "Literal" || !Number.isInteger((test.right as AstNode).value) || Number((test.right as AstNode).value) < 0 || Number((test.right as AstNode).value) > 512 || update?.type !== "UpdateExpression" || update.operator !== "++" || (update.argument as AstNode).name !== variable.name) throw new Error("计数循环请使用 for (let i = 0; i < 固定整数≤512; i++)");
       visit(init, node, "init"); visit(test, node, "test"); visit(update, node, "update");
-      loops.push({ name: String(variable.name), scope: resolveBinding(scope, String(variable.name))! });
+      loops.push({ name: String(variable.name), scope: resolveBinding(scope, String(variable.name))!, iterations: loopIterations(Number((test.right as AstNode).value)) });
       visit(node.body as AstNode, node, "body");
       loops.pop();
       return;

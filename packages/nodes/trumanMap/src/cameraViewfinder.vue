@@ -148,6 +148,7 @@ const storageKey = props.storageKey;
 const headerHeight = 28, inset = 4, margin = 8, wheelIdleMs = 220;
 const widthLimits = { min: 240, max: 720 } as const;
 const flyCodes = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft", "ShiftRight", "KeyQ", "KeyE"]);
+const desktop = new URLSearchParams(window.location.search).get("desktop") === "1";
 
 const root = ref<HTMLElement>();
 const picture = ref<HTMLElement>();
@@ -423,7 +424,8 @@ function onWindowKeyDown(event: KeyboardEvent) {
     settle(true);
     return;
   }
-  if (drag?.kind !== "look" || releasing || !flyCodes.has(event.code) || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (drag?.kind !== "look" || releasing || !flyCodes.has(event.code) || event.isComposing || event.metaKey || event.altKey) return;
+  if (event.ctrlKey && !(desktop && ["KeyW", "KeyA", "KeyS", "KeyD"].includes(event.code))) return;
   event.preventDefault(); event.stopPropagation();
   heldKeys.add(event.code);
   startLoop();

@@ -418,6 +418,7 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
   const worldUp = new Vector3(0, 1, 0);
   const ownerDocument = canvas.ownerDocument;
   const ownerWindow = ownerDocument.defaultView;
+  const desktop = new URLSearchParams(ownerWindow?.location.search).get("desktop") === "1";
   const reducedMotion = ownerWindow?.matchMedia("(prefers-reduced-motion: reduce)");
   const navigationRoot = canvas.closest(".sceneStudio") ?? canvas.parentElement ?? canvas;
   const anchorBox = new Box3();
@@ -1680,8 +1681,13 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
     return element?.nodeType === 1 && !!element.closest("button,a[href],summary,video,[role='button']");
   }
 
+  function blocksNavigation(event: KeyboardEvent) {
+    const controlMove = desktop && event.target === canvas && ["KeyW", "KeyA", "KeyS", "KeyD", "ControlLeft", "ControlRight"].includes(event.code);
+    return event.isComposing || (event.ctrlKey && !controlMove) || event.metaKey || event.altKey || isEditingText(event.target) || (event.code === "Space" && isActivationControl(event.target));
+  }
+
   function handleNavigationKey(event: KeyboardEvent) {
-    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || isEditingText(event.target) || event.code === "Space" && isActivationControl(event.target)) { stopNavigation(); return false; }
+    if (blocksNavigation(event)) { stopNavigation(); return false; }
     if (!canNavigateCamera() || !navigationCodes.has(event.code)) return false;
     event.preventDefault();
     cancelViewTransition();
@@ -1853,7 +1859,7 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
     if (event.code === "Escape" && cameraDrag) { event.preventDefault(); event.stopImmediatePropagation(); cancelCameraDrag(); return; }
     if (event.code === "Escape" && routeStroke) { event.preventDefault(); event.stopImmediatePropagation(); cancelRouteStroke(); return; }
     if (event.code === "Escape" && pathEdit) { event.preventDefault(); event.stopImmediatePropagation(); cancelPathEdit(); return; }
-    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || isEditingText(event.target) || event.code === "Space" && isActivationControl(event.target)) stopNavigation();
+    if (blocksNavigation(event)) stopNavigation();
   }
   function clearNavigationOnHidden() {
     if (ownerDocument.hidden) { if (!terrainCaptureWaiters.size) cancelTerrainWarmup(); handleWindowBlur(); }

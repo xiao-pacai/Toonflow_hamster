@@ -1,12 +1,12 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdtemp, rm, writeAtomic } from "@toonflow/file";
+import { mkdir, mkdtemp, rm, writeAtomic } from "@toonflow/file";
 import { z } from "zod";
 import type { Tool } from "@earendil-works/pi-ai";
 import { thinkingLevels, type ReasoningEfforts } from "@/lib/modelReasoning";
 import { stopProcessTree } from "@/utils/media/provider";
-import type { HeadlessAdapter } from "./adapters";
-import type { PromptBlock } from "./index";
+import { headlessAdapters, type AcpAdapter, type HeadlessAdapter } from "./adapters";
+import type { PromptBlock } from "./prompt";
 
 const children = new Set<Bun.Subprocess>();
 process.once("exit", () => { for (const child of children) stopProcessTree(child); });
@@ -71,8 +71,46 @@ const agySettings = JSON.stringify({ permissions: {
   deny: ["command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"],
 } });
 
-export async function requestHeadless(adapter: HeadlessAdapter, model: string, blocks: PromptBlock[], tools: Tool[], effort?: string, signal?: AbortSignal) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/.test(model)) throw new Error("命令行模型 ID 格式无效");
+// agy 的 stream-json 只接受文本。图片走 ACP，使用独立的主助手配置，不挂载 MCP，也不放行任何原生工具。
+export const antigravityVision: AcpAdapter = {
+  ...headlessAdapters.antigravity,
+  checkVersion(version) {
+    if (!Bun.semver.satisfies(version, "^1.6.0")) throw new Error("Antigravity 图片输入需要 1.6.0 或更新的 1.x 版本");
+  },
+  async prepare({ directory }) {
+    const agents = join(directory, "workspace", ".agents", "agents");
+    await mkdir(agents, { recursive: true });
+    const agentPrompt = `---
+name: toonflow
+description: Toonflow 图文对话
+mainAgent: true
+subagent: false
+excludeDefaultComponents: true
+tools: []
+---
+你是 Toonflow 的图文助手。根据对话和附图继续回答。仅通过指定的结构化回复请求 Toonflow 工具，不能使用命令行工具。`;
+    await writeAtomic(join(agents, "toonflow.md"), agentPrompt, { mode: 0o600 });
+    return { args: ["acp", "--agent", "toonflow", "--disable-telemetry", "--include-default-customizations=false", "--sandbox"] };
+  },
+  async audit() {},
+  toonflowTool: () => undefined,
+  exitReason: stderr => stderr.trim().split("\n").at(-1)?.slice(-400),
+};
+
+type CliAnswer = { answer: string; input: number; output: number; cacheRead?: number };
+
+function parseCliJson(adapter: HeadlessAdapter, text: string, field: string) {
+  try { return JSON.parse(text); }
+  catch {
+    // 警告可能带有示例 JSON，整条都视为错误，不能从中截取并执行工具。
+    if (adapter.id === "antigravity" && text.trimStart().startsWith("⚠")) {
+      throw new Error("Antigravity 请求失败：" + text.trim().slice(0, 500));
+    }
+    throw new Error(adapter.label + " 返回的" + field + "不是有效的 JSON，本轮未执行工具。请重试。");
+  }
+}
+
+async function runHeadless(adapter: HeadlessAdapter, model: string, blocks: PromptBlock[], structured: boolean, effort?: string, signal?: AbortSignal): Promise<CliAnswer> {
   const codex = adapter.id === "codex";
   const directory = await mkdtemp(join(tmpdir(), "toonflowChat"));
   try {
@@ -86,30 +124,25 @@ export async function requestHeadless(adapter: HeadlessAdapter, model: string, b
     let images = 0;
     for (const block of blocks) {
       if (block.type === "text") { prompt += block.text; continue; }
-      if (!codex) throw new Error("Antigravity 命令行仅支持文本，请改用 Codex 发送图片");
-      const extension = /^image\/(png|webp|jpeg|jpg|gif)$/i.exec(block.mimeType)?.[1];
-      if (!extension || ++images > 32) throw new Error("请使用 PNG、JPEG、WebP 或 GIF 图片，单次最多 32 张");
-      const file = join(directory, "image" + images + "." + extension);
+      images++;
+      const file = join(directory, "image" + images + "." + block.mimeType.slice(6));
       await writeAtomic(file, Buffer.from(block.data, "base64"), { mode: 0o600 });
       args.push("--image", file);
       prompt += "[附图 " + images + "]";
     }
-    if (tools.length) {
+    if (structured) {
       const schemaPath = join(directory, "reply.json");
       await writeAtomic(schemaPath, JSON.stringify(z.toJSONSchema(replySchema)), { mode: 0o600 });
       args.push(codex ? "--output-schema" : "--json-schema", schemaPath);
-      prompt += "\n本轮只能通过结构化回复请求 Toonflow 工具，不得使用命令行自身的工具。text 填写给用户的回答，calls 为工具请求数组，"
-        + "每项的 name 必须来自本轮清单，arguments 填写参数对象序列化后的 JSON 字符串。不需调用时 calls 为空数组。不要伪造结果。\n"
-        + JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters })));
     }
     if (codex) args.push("-");
-    const input = codex ? prompt : JSON.stringify({ event: "user", message: { content: prompt } }) + "\n";
-    const output = await run(adapter, args, directory, input, signal);
+    const stdin = codex ? prompt : JSON.stringify({ event: "user", message: { content: prompt } }) + "\n";
+    const output = await run(adapter, args, directory, stdin, signal);
     let answer = "";
     let usage;
     for (const line of output.split(/\r?\n/)) {
       if (!line.trim()) continue;
-      const event = JSON.parse(line);
+      const event = parseCliJson(adapter, line, "响应事件");
       if (codex) {
         if (event.type === "item.completed" && event.item?.type === "agent_message") answer = event.item.text;
         if (event.type === "turn.failed") throw new Error(event.error?.message || "Codex 对话失败");
@@ -121,15 +154,38 @@ export async function requestHeadless(adapter: HeadlessAdapter, model: string, b
         usage = result.usage;
       }
     }
-    if (!answer?.trim()) throw new Error(adapter.label + " 未返回内容，请检查登录状态和模型权限");
-    const reply = tools.length ? replySchema.parse(JSON.parse(answer)) : { text: answer, calls: [] };
-    const calls = reply.calls.map(call => {
-      if (!tools.some(tool => tool.name === call.name)) throw new Error("模型请求了未开放的工具 " + call.name);
-      return { name: call.name, input: objectSchema.parse(JSON.parse(call.arguments)) };
-    });
-    if (!reply.text.trim() && !calls.length) throw new Error(adapter.label + " 返回了空回复");
-    return { text: reply.text, calls, input: Number(usage?.input_tokens ?? 0), output: Number(usage?.output_tokens ?? 0) };
+    const input = Number(usage?.input_tokens ?? 0);
+    // Codex 上报的 input_tokens 已包含缓存命中，宿主把两者分列统计。
+    const cached = codex ? usage?.cached_input_tokens : 0;
+    const cacheRead = Number.isSafeInteger(cached) && cached > 0 ? Math.min(input, cached) : 0;
+    return { answer, input, cacheRead, output: Number(usage?.output_tokens ?? 0) };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+export async function requestHeadless(adapter: HeadlessAdapter, model: string, blocks: PromptBlock[], tools: Tool[],
+  requestVision: (prompt: PromptBlock[]) => Promise<CliAnswer>, effort?: string, signal?: AbortSignal) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/.test(model)) throw new Error("命令行模型 ID 格式无效");
+  const images = blocks.filter(block => block.type === "image");
+  if (images.length > 32 || images.some(block => !/^image\/(png|webp|jpeg|jpg|gif)$/i.test(block.mimeType))) {
+    throw new Error("请使用 PNG、JPEG、WebP 或 GIF 图片，单次最多 32 张");
+  }
+  const vision = adapter.id === "antigravity" && images.length > 0;
+  const { answer, input, output, cacheRead = 0 } = vision ? await requestVision(blocks) : await runHeadless(adapter, model, blocks, !!tools.length, effort, signal);
+  if (!answer?.trim()) throw new Error(adapter.label + " 未返回内容，请检查登录状态和模型权限");
+  if (!tools.length) return { text: answer, calls: [], input, output, cacheRead };
+  // ACP 不提供 --json-schema。只去掉包住整条回复的代码围栏，不能从普通回答里截取示例当作调用。
+  const json = vision ? answer.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1") : answer;
+  const parsed = replySchema.safeParse(parseCliJson(adapter, json, "工具回复"));
+  if (!parsed.success) throw new Error(adapter.label + " 返回的工具回复格式不正确，本轮未执行工具。请重试。");
+  const reply = parsed.data;
+  const calls = reply.calls.map(call => {
+    if (!tools.some(tool => tool.name === call.name)) throw new Error("模型请求了未开放的工具 " + call.name);
+    const args = objectSchema.safeParse(parseCliJson(adapter, call.arguments, "工具参数"));
+    if (!args.success) throw new Error(adapter.label + " 返回的工具参数必须是 JSON 对象，本轮未执行工具。请重试。");
+    return { name: call.name, input: args.data };
+  });
+  if (!reply.text.trim() && !calls.length) throw new Error(adapter.label + " 返回了空回复");
+  return { text: reply.text, calls, input, output, cacheRead };
 }
