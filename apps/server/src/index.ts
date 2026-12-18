@@ -1,0 +1,63 @@
+import { resolve } from "node:path";
+import { createApp } from "./app";
+import { appVersion } from "../../../appVersion";
+
+const startTime = Date.now();
+const realPort = Number(process.env.TOONFLOW_SERVER_PORT || 3000);
+if (!Number.isInteger(realPort) || realPort < 1 || realPort > 65535) throw new Error("TOONFLOW_SERVER_PORT 必须是 1–65535 之间的整数");
+// 源码位于 apps/server/src，生产构建位于 build/server，均从文件位置定位根目录。
+const fromSource = import.meta.path.endsWith(".ts");
+const appDirectory = resolve(import.meta.dirname, fromSource ? "../../.." : "../..");
+const dataDirectory = process.env.TOONFLOW_DATA_DIR ?? resolve(appDirectory, "data");
+const webRoot = resolve(appDirectory, "build/web");
+const site = process.argv[2] === "--deploy"
+  ? await (await import("@/utils/multiTenant/prepareSite")).prepareSite(dataDirectory, webRoot, process.argv.slice(3))
+  : undefined;
+const app = await createApp({
+  webRoot,
+  appVersion,
+  dataDirectory: site?.directory ?? dataDirectory,
+  mode: site ? "multiTenant" : undefined,
+  toolsRoot: resolve(appDirectory, "build/tools"),
+  nodesRoot: resolve(appDirectory, "build/nodes"),
+  extRoot: resolve(appDirectory, "build/ext"),
+  // ACT: 暂不安装内置团队，随团队打包一同恢复。
+  // agentsRoot: resolve(appDirectory, "build/agents"),
+  skillsRoot: resolve(appDirectory, fromSource ? "packages/skills" : "build/skills"),
+  // ACT: 构建产物按应用版本同步内置插件，补齐旧数据目录缺少的新内置工具；同版本重复构建不会再次同步，需要时改用构建哈希。
+  pluginRevision: fromSource ? undefined : appVersion,
+});
+const { initializeMcpRuntime } = await import("./utils/mcp/runtime");
+const { startAutomations, stopAutomations } = await import("./agent/runtime/automations");
+const { startMobileLinkRuntime } = await import("./utils/mobileLink");
+const multiTenant = app.locals.multiTenant as { enabled: boolean; port: number; close?: () => Promise<void> };
+const listenPort = multiTenant.enabled ? multiTenant.port : realPort;
+const localStudio = process.env.TOONFLOW_LOCAL_STUDIO === "1" && !multiTenant.enabled;
+const host = localStudio || process.env.TOONFLOW_SERVER_LOOPBACK === "1" ? "127.0.0.1" : site?.host;
+const server = app.listen({ port: listenPort, host }, async (error?: Error) => {
+  if (error) throw error;
+  // 多租户进程只提供网址访问：不启动 MCP 运行时、设备互联和后台自动化任务。
+  if (!multiTenant.enabled) {
+    await initializeMcpRuntime(app, `http://127.0.0.1:${listenPort}`, resolve(appDirectory, fromSource ? "packages/mcp/src/stdio.ts" : "build/mcp/stdio.js"));
+    await startMobileLinkRuntime(app).catch(error => console.error("设备互联启动失败：", error));
+    startAutomations();
+  }
+  const url = site?.url ?? `http://${host || "localhost"}:${listenPort}/`;
+  console.log(`[服务启动成功]: ${url}${multiTenant.enabled ? "（多租户模式）" : ""}`);
+  if (localStudio && process.platform === "win32" && process.env.TOONFLOW_OPEN_BROWSER === "1") {
+    Bun.spawn(["explorer.exe", url], { windowsHide: true, stdio: ["ignore", "ignore", "ignore"] }).unref();
+  }
+  if (multiTenant.enabled) console.log("[多租户] 成员访问站点根地址，管理后台路径请查看数据目录下 startup.json 的 adminPath");
+  console.log(`[启动耗时]: ${(Date.now() - startTime).toFixed(2)}ms`);
+});
+
+async function shutdown() {
+  if (multiTenant.close) {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await multiTenant.close();
+  } else server.close();
+  await stopAutomations();
+  process.exit(0);
+}
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);

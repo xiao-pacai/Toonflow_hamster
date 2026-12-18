@@ -1,0 +1,46 @@
+{
+  "name": "@toonflow/node-video",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./portraitMatting": "./src/portraitMatting.ts",
+    "./videoFilmstrip": "./src/components/videoFilmstrip.vue",
+    "./videoProcessing": "./src/videoProcessing.ts",
+    "./rifeFrames": "./src/rifeFrames.ts",
+    "./videoSubject": "./src/videoSubject.ts",
+    "./videoTextDetection": "./src/videoTextDetection.ts",
+    "./subtitleRepair": "./src/subtitleRepair.ts",
+    "./videoRecognition": "./src/videoRecognition.ts",
+    "./videoTracking": "./src/videoTracking.ts",
+    "./objectErase": "./src/objectErase.ts",
+    "./soundTools": "./src/videoSound.ts",
+    "./videoActions": "./src/components/videoActions.vue",
+    "./videoPlayer": "./src/components/videoPlayer.vue",
+    "./videoScaleOptions": "./src/components/videoScaleOptions.vue"
+  },
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite build --watch",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.42",
+    "@vue-flow/core": "^1.48.2",
+    "element-plus": "^2.14.5"
+  },
+  "dependencies": {
+    "@toonflow/node-image": "workspace:*",
+    "@toonflow/plugin-server": "workspace:*",
+    "@tabler/icons-vue": "^3.46.0"
+  },
+  "devDependencies": {
+    "@toonflow/i18n": "workspace:*",
+    "@toonflow/node-shared": "workspace:*",
+    "@toonflow/ffmpeg": "workspace:*",
+    "@toonflow/nodes-scaffold": "workspace:*",
+    "typescript": "~6.0.3",
+    "vite": "^8.2.2",
+    "vue-tsc": "^3.3.11"
+  }
+}

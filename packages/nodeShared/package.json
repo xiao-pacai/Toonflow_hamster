@@ -1,0 +1,60 @@
+{
+  "name": "@toonflow/node-shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./cascadeMenuItems": "./src/components/cascadeMenuItems.vue",
+    "./mediaCommands": "./src/mediaCommands.ts",
+    "./mediaModelJob": "./src/mediaModelJob.ts",
+    "./mediaPreview": "./src/mediaPreview.ts",
+    "./mediaNodePreview": "./src/components/mediaNodePreview.vue",
+    "./mediaThumbnail": "./src/mediaThumbnail.ts",
+    "./mediaTypes": "./src/mediaTypes.ts",
+    "./pcmPreview": "./src/pcmPreview.ts",
+    "./promptInput": "./src/components/promptInput.vue",
+    "./promptText": "./src/promptText.ts",
+    "./referenceItem": "./src/components/referenceItem.vue",
+    "./mediaHistory": "./src/components/mediaHistory.vue",
+    "./mediaTools": "./src/mediaTools.ts",
+    "./useMediaToolAttachment": "./src/useMediaToolAttachment.ts",
+    "./mediaToolMenu": "./src/components/mediaToolMenu.vue",
+    "./mediaToolDialog": "./src/components/mediaToolDialog.vue",
+    "./mediaPrice": "./src/components/mediaPrice.vue",
+    "./useMediaPrice": "./src/useMediaPrice.ts",
+    "./modelForm": "./src/components/modelForm.vue",
+    "./imageGenerationSettings": "./src/components/imageGenerationSettings.vue",
+    "./modelLabel": "./src/components/modelLabel.vue",
+    "./modelSelect": "./src/components/modelSelect.vue",
+    "./showNodeError": "./src/showNodeError.ts",
+    "./useNodeReferences": "./src/useNodeReferences.ts",
+    "./useNodeGeneration": "./src/useNodeGeneration.ts",
+    "./useModelForm": "./src/useModelForm.ts",
+    "./useAudioTranscription": "./src/useAudioTranscription.ts",
+    "./groupNodeModels": "./src/groupNodeModels.ts"
+  },
+  "scripts": {
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.42",
+    "@vue-flow/core": "^1.48.2",
+    "element-plus": "^2.14.5"
+  },
+  "dependencies": {
+    "@form-create/element-ui": "^3",
+    "@tabler/icons-vue": "^3.46.0",
+    "@toonflow/i18n": "workspace:*",
+    "@toonflow/model-icons": "workspace:*",
+    "@toonflow/providers": "workspace:*",
+    "eventsource-parser": "3.1.1",
+    "vue-draggable-plus": "^0.6.1",
+    "x-sender": "1.4.6"
+  },
+  "devDependencies": {
+    "@toonflow/nodes-scaffold": "workspace:*",
+    "typescript": "~6.0.3",
+    "vite": "^8.2.2",
+    "vue-tsc": "^3.3.11"
+  }
+}
